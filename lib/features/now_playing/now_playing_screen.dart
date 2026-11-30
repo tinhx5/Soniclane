@@ -1550,6 +1550,7 @@ class WebVideoManager {
   WebViewController? _controller;
   String? _activeVideoId;
   bool _isReady = false;
+  VoidCallback? _onReadyCallback;
   DateTime? _lastRecoveryTime;
   int _recoveryAttempts = 0;
 
@@ -1612,6 +1613,7 @@ class WebVideoManager {
 
   WebViewController getOrCreateController(String videoId,
       {VoidCallback? onReady}) {
+    _onReadyCallback = onReady;
     if (_controller != null) {
       if (_activeVideoId == videoId) {
         if (_isReady && onReady != null) {
@@ -1684,6 +1686,9 @@ class WebVideoManager {
                       ? Duration(milliseconds: (dur * 1000).round())
                       : null,
                 );
+              } else if (type == 'video_ready') {
+                _isReady = true;
+                _onReadyCallback?.call();
               } else if (type == 'ended') {
                 SonicAudioEngine.instance.skipToNext();
               } else if (type == 'captcha') {
@@ -1709,7 +1714,7 @@ class WebVideoManager {
           onPageFinished: (_) {
             _injectCleanerScript(ctrl);
             _isReady = true;
-            onReady?.call();
+            _onReadyCallback?.call();
           },
           onWebResourceError: (err) {
             debugPrint('[WebVideo] resource error: ${err.description}');
@@ -1822,7 +1827,7 @@ class WebVideoManager {
         } catch(e) {}
 
         function applyStyle() {
-          var css = 'html, body { background: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; width: 100% !important; height: 100% !important; } ytm-mobile-topbar-renderer, header, #header-bar, .mobile-topbar-header, ytm-pivot-bar-renderer, ytm-watch-metadata, ytm-slim-video-metadata-renderer, .slim-video-metadata-title, .watch-below-the-player, #below, #comments, ytm-item-section-renderer, ytm-single-column-watch-next-results-renderer, ytm-app-banner, .upsell-dialog-renderer, ytm-consent-bump-v2-renderer, .eom-dialog, #consent-bump, dialog-container, .ytp-ad-overlay-container, .ytp-ad-text, ytd-masthead, #masthead-container, #secondary, #related, ytd-merch-shelf-renderer, ytd-watch-next-secondary-results-renderer, ytm-inline-playback-renderer, .ytm-inline-player, ytm-custom-miniplayer-renderer, .video-preview, .ytp-unmute, .ytp-unmute-inner, .ytp-unmute-box, .ytp-mute-button, .ytp-volume-area, .ytp-volume-panel, .player-volume-control, .volume-slider, [aria-label*="unmute" i], [aria-label*="mute" i], [aria-label*="b\\\\u1eadt ti\\\\u1ebfng" i], [aria-label*="t\\\\u1eaft ti\\\\u1ebfng" i] { display: none !important; visibility: hidden !important; height: 0 !important; opacity: 0 !important; pointer-events: none !important; } #player-container-id, .player-container, #player, #movie_player, .html5-video-player, ytd-player { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; background: #000 !important; z-index: 99999 !important; } video, .video-stream, .html5-main-video { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: contain !important; z-index: 100000 !important; background: #000 !important; }';
+          var css = 'html, body { background: #000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; width: 100% !important; height: 100% !important; } ytm-mobile-topbar-renderer, header, #header-bar, .mobile-topbar-header, ytm-pivot-bar-renderer, ytm-watch-metadata, ytm-slim-video-metadata-renderer, .slim-video-metadata-title, .watch-below-the-player, #below, #comments, ytm-item-section-renderer, ytm-single-column-watch-next-results-renderer, ytm-app-banner, .upsell-dialog-renderer, ytm-consent-bump-v2-renderer, .eom-dialog, #consent-bump, dialog-container, .ytp-ad-overlay-container, .ytp-ad-text, ytd-masthead, #masthead-container, #secondary, #related, ytd-merch-shelf-renderer, ytd-watch-next-secondary-results-renderer, ytm-inline-playback-renderer, .ytm-inline-player, ytm-custom-miniplayer-renderer, .video-preview, .ytp-unmute, .ytp-unmute-inner, .ytp-unmute-box, .ytp-mute-button, .ytp-volume-area, .ytp-volume-panel, .player-volume-control, .volume-slider, [aria-label*="unmute" i], [aria-label*="mute" i], [aria-label*="b\\\\u1eadt ti\\\\u1ebfng" i], [aria-label*="t\\\\u1eaft ti\\\\u1ebfng" i] { display: none !important; visibility: hidden !important; height: 0 !important; opacity: 0 !important; pointer-events: none !important; } #player-container-id, .player-container, #player, #movie_player, .html5-video-player, ytd-player { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; background: #000 !important; z-index: 99999 !important; } video, .video-stream, .html5-main-video { position: fixed !important; top: 0 !important; left: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: contain !important; z-index: 100000 !important; background: #000 !important; opacity: 1 !important; visibility: visible !important; transform: translateZ(0) !important; }';
           var el = document.getElementById('sl-clean-style');
           if (!el) {
             el = document.createElement('style');
@@ -1871,6 +1876,23 @@ class WebVideoManager {
           if (!v || v._slHooked) return;
           v._slHooked = true;
           ensureInline(v);
+          function notifyVideoReady() {
+            try {
+              v.style.display = 'block';
+              v.style.visibility = 'visible';
+              v.style.opacity = '1';
+              v.style.transform = 'translateZ(0)';
+              void v.offsetHeight;
+              if (window.SoniclaneBridge) {
+                window.SoniclaneBridge.postMessage(JSON.stringify({ type: 'video_ready' }));
+              }
+            } catch(e) {}
+          }
+          v.addEventListener('loadeddata', notifyVideoReady);
+          v.addEventListener('playing', notifyVideoReady);
+          if (v.readyState >= 2) {
+            notifyVideoReady();
+          }
           var lastReport = 0;
           v.addEventListener('timeupdate', function() {
             window._slLastTime = v.currentTime;
@@ -2130,6 +2152,13 @@ class _EmbeddedWebVideoStageState extends State<_EmbeddedWebVideoStage> {
         },
       );
       _isReady = WebVideoManager.instance.isReady;
+      if (!_isReady) {
+        Future.delayed(const Duration(milliseconds: 3500), () {
+          if (mounted && !_isReady) {
+            setState(() => _isReady = true);
+          }
+        });
+      }
     }
     if (oldWidget.isPlaying != widget.isPlaying) {
       if (widget.isPlaying) {
@@ -2180,7 +2209,10 @@ class _EmbeddedWebVideoStageState extends State<_EmbeddedWebVideoStage> {
         fit: StackFit.expand,
         children: [
           if (widgetParams != null)
-            WebViewWidget.fromPlatformCreationParams(params: widgetParams),
+            WebViewWidget.fromPlatformCreationParams(
+              key: ValueKey('webview_${widget.videoId}'),
+              params: widgetParams,
+            ),
           if (!_isReady)
             Container(
               color: Colors.black,

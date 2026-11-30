@@ -298,13 +298,11 @@ class SonicAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler 
           MediaControl.skipToPrevious,
           if (playing) MediaControl.pause else MediaControl.play,
           MediaControl.skipToNext,
-          MediaControl.fastForward,
-          MediaControl.rewind,
         ],
         systemActions: const {
           MediaAction.seek,
-          MediaAction.seekForward,
-          MediaAction.seekBackward,
+          MediaAction.skipToPrevious,
+          MediaAction.skipToNext,
         },
         androidCompactActionIndices: const [0, 1, 2],
         processingState: buffering
