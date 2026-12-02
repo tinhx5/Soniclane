@@ -1778,7 +1778,9 @@ class WebVideoManager {
             window._slPauseGuarded = true;
             window._slRealPause = HTMLMediaElement.prototype.pause;
             HTMLMediaElement.prototype.pause = function() {
-              if (window._slIgnorePauseTemporarily && window._slShouldPlay && !this.ended) {
+              var p = document.querySelector('.html5-video-player, #movie_player');
+              var isAd = p && p.classList && p.classList.contains('ad-showing');
+              if (!isAd && window._slShouldPlay && !this.ended && (window._slIgnorePauseTemporarily || this.readyState >= 3)) {
                 return;
               }
               return window._slRealPause.apply(this, arguments);
