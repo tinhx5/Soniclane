@@ -62,13 +62,13 @@ class StreamResolver {
   /// Test-only flag to simulate zero network / no configured server in unit tests.
   static bool testOfflineMode = false;
 
-  static const Duration _probeTimeout = Duration(milliseconds: 4500);
+  static const Duration _probeTimeout = Duration(milliseconds: 2200);
   static const Duration _cacheTtl = Duration(minutes: 3);
 
   final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 4),
-      receiveTimeout: const Duration(seconds: 6),
+      connectTimeout: const Duration(seconds: 3),
+      receiveTimeout: const Duration(milliseconds: 4500),
       headers: const {'User-Agent': kStreamUserAgent},
     ),
   );
@@ -80,6 +80,8 @@ class StreamResolver {
   final Map<String, ({Map<String, dynamic> data, DateTime cachedAt})>
       _rawV1Cache = {};
   final Set<String> _preferProxyServers = {};
+  final Map<String, String> _serverApiKind = {};
+  final Map<String, DateTime> _serverCooldownUntil = {};
 
   bool get hasCustomServer => _configuredServers.isNotEmpty;
 
@@ -589,33 +591,40 @@ class StreamResolver {
       invalidateTrackCache(trimmed);
     }
 
-    // 2. Query user-configured Custom Media Server(s) (Media API v1 -> Stream Index API)
-    final servers = _orderedActiveServers(excludeServerUrls: excludeServerUrls);
-    for (final inst in servers) {
-      ResolvedStreamBundle? resolved;
-      if (inst.tier != 'JSON Stream Index API') {
-        resolved = await _resolveFromMediaApiV1(
-          inst,
-          trimmed,
-          preferredBitrate,
-          preferredVideoQuality,
-          forceProxy: forceProxy,
-          includeVideo: includeVideo,
-        );
-      }
+    // 2. Query user-configured Custom Media Server(s) in concurrent batches of 3
+    // so slow/dead servers never stall Audio Mode playback.
+    final allServers = _orderedActiveServers(excludeServerUrls: excludeServerUrls);
+    final now = DateTime.now();
+    final healthyServers = allServers.where((s) {
+      final until = _serverCooldownUntil[s.url];
+      return until == null || now.isAfter(until);
+    }).toList();
+    final servers = healthyServers.isNotEmpty ? healthyServers : allServers;
 
-      if (resolved == null && inst.tier != 'JSON Media API (v1)') {
-        resolved = await _resolveFromStreamIndexApi(
-          inst,
-          trimmed,
-          preferredBitrate,
-          preferredVideoQuality,
-          includeVideo: includeVideo,
-        );
-      }
-
+    const batchSize = 3;
+    for (var i = 0; i < servers.length; i += batchSize) {
+      final batch = servers.sublist(
+        i,
+        (i + batchSize < servers.length) ? i + batchSize : servers.length,
+      );
+      final resolved = await _raceFirstNonNull<ResolvedStreamBundle>(
+        batch.map(
+          (inst) => _resolveSingleServer(
+            inst,
+            trimmed,
+            preferredBitrate,
+            preferredVideoQuality,
+            forceProxy: forceProxy,
+            includeVideo: includeVideo,
+          ),
+        ),
+      );
       if (resolved != null) {
-        _promoteServer(inst);
+        final matched = batch.firstWhere(
+          (s) => s.url == resolved.serverUrl,
+          orElse: () => batch.first,
+        );
+        _promoteServer(matched);
         _cacheResolvedBundle(
           trimmed,
           preferredBitrate,
@@ -628,6 +637,101 @@ class StreamResolver {
     }
 
     return null;
+  }
+
+  Future<T?> _raceFirstNonNull<T>(Iterable<Future<T?>> futures) {
+    final list = futures.toList();
+    if (list.isEmpty) return Future.value(null);
+    final completer = Completer<T?>();
+    var remaining = list.length;
+    for (final f in list) {
+      f.then((value) {
+        if (value != null && !completer.isCompleted) {
+          completer.complete(value);
+          return;
+        }
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      }).catchError((_) {
+        remaining--;
+        if (remaining == 0 && !completer.isCompleted) {
+          completer.complete(null);
+        }
+      });
+    }
+    return completer.future;
+  }
+
+  Future<ResolvedStreamBundle?> _resolveSingleServer(
+    ServerInstance inst,
+    String itemId,
+    String preferredBitrate,
+    String preferredVideoQuality, {
+    required bool forceProxy,
+    required bool includeVideo,
+  }) async {
+    final knownKind = _serverApiKind[inst.url];
+    final allowV1 = inst.tier != 'JSON Stream Index API' &&
+        (knownKind == null || knownKind == 'v1');
+    final allowStreamIndex = inst.tier != 'JSON Media API (v1)' &&
+        (knownKind == null || knownKind == 'streamIndex');
+
+    ResolvedStreamBundle? resolved;
+    if (allowV1 && allowStreamIndex) {
+      // Unknown API type: query both endpoints concurrently instead of waiting for V1 to fail first.
+      resolved = await _raceFirstNonNull<ResolvedStreamBundle>([
+        _resolveFromMediaApiV1(
+          inst,
+          itemId,
+          preferredBitrate,
+          preferredVideoQuality,
+          forceProxy: forceProxy,
+          includeVideo: includeVideo,
+        ).then((b) {
+          if (b != null) _serverApiKind[inst.url] = 'v1';
+          return b;
+        }),
+        _resolveFromStreamIndexApi(
+          inst,
+          itemId,
+          preferredBitrate,
+          preferredVideoQuality,
+          includeVideo: includeVideo,
+        ).then((b) {
+          if (b != null) _serverApiKind[inst.url] = 'streamIndex';
+          return b;
+        }),
+      ]);
+    } else if (allowV1) {
+      resolved = await _resolveFromMediaApiV1(
+        inst,
+        itemId,
+        preferredBitrate,
+        preferredVideoQuality,
+        forceProxy: forceProxy,
+        includeVideo: includeVideo,
+      );
+      if (resolved != null) _serverApiKind[inst.url] = 'v1';
+    } else if (allowStreamIndex) {
+      resolved = await _resolveFromStreamIndexApi(
+        inst,
+        itemId,
+        preferredBitrate,
+        preferredVideoQuality,
+        includeVideo: includeVideo,
+      );
+      if (resolved != null) _serverApiKind[inst.url] = 'streamIndex';
+    }
+
+    if (resolved != null) {
+      _serverCooldownUntil.remove(inst.url);
+    } else {
+      _serverCooldownUntil[inst.url] =
+          DateTime.now().add(const Duration(seconds: 45));
+    }
+    return resolved;
   }
 
   void _cacheResolvedBundle(
@@ -765,7 +869,7 @@ class StreamResolver {
         if (data == null) {
           final suffix = useLocalProxy ? '?local=true' : '';
           final res = await _dio.get('${inst.url}/api/v1/videos/$itemId$suffix');
-          if (res.statusCode != 200 || res.data is! Map) continue;
+          if (res.statusCode != 200 || res.data is! Map) break;
           data = Map<String, dynamic>.from(res.data as Map);
           if (_rawV1Cache.length >= 24) {
             _rawV1Cache.clear();
@@ -885,7 +989,9 @@ class StreamResolver {
           continue;
         }
         return bundle;
-      } catch (_) {}
+      } catch (_) {
+        break;
+      }
     }
     return audioOnlyFallback;
   }
