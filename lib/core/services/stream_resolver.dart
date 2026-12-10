@@ -1391,6 +1391,7 @@ class StreamResolver {
     }
 
     final hasDirectUcId = cleanId.isNotEmpty && cleanId.startsWith('UC');
+    ChannelDetails? bestProfile;
 
     for (final inst in instances) {
       if (inst.tier == 'HTML Website') continue;
@@ -1408,10 +1409,29 @@ class StreamResolver {
             final bannerUrl =
                 _pickThumbnailUrl(inst.url, data['authorBanners']);
             final subCount = data['subCount'] as int?;
+            final subLabel = subCount != null
+                ? '${_formatViews(subCount).replaceAll(' views', '')} subscribers'
+                : null;
 
-            final videos = (data['latestVideos'] as List?) ?? [];
+            List<dynamic> videos = (data['latestVideos'] as List?) ?? [];
+            if (videos.isEmpty) {
+              try {
+                final vRes = await _dio
+                    .get('${inst.url}/api/v1/channels/$cleanId/videos');
+                if (vRes.statusCode == 200) {
+                  if (vRes.data is List) {
+                    videos = vRes.data as List;
+                  } else if (vRes.data is Map) {
+                    videos = (vRes.data['videos'] as List?) ?? [];
+                  }
+                }
+              } catch (_) {}
+            }
+
             final tracks = videos.map((v) {
+              if (v is! Map) return null;
               final vid = v['videoId'] as String? ?? '';
+              if (vid.isEmpty) return null;
               return MediaTrack(
                 id: vid,
                 title: v['title'] as String? ?? 'Track',
@@ -1425,7 +1445,7 @@ class StreamResolver {
                     ? _formatViews(v['viewCount'] as int)
                     : null,
               );
-            }).where((t) => t.id.isNotEmpty).toList();
+            }).whereType<MediaTrack>().toList();
 
             final plList = <HybridPlaylist>[];
             try {
@@ -1450,17 +1470,19 @@ class StreamResolver {
               }
             } catch (_) {}
 
-            return ChannelDetails(
+            final profile = ChannelDetails(
               channelId: cleanId,
               channelName: authorName,
               avatarUrl: avatarUrl,
               bannerUrl: bannerUrl,
-              subscriberCountLabel: subCount != null
-                  ? '${_formatViews(subCount)} subscribers'
-                  : null,
+              subscriberCountLabel: subLabel,
               tracks: tracks,
               playlists: plList,
             );
+            if (tracks.isNotEmpty) {
+              return profile;
+            }
+            bestProfile ??= profile;
           }
         } catch (_) {}
 
@@ -1475,6 +1497,9 @@ class StreamResolver {
             final bannerUrl = _normalizeMediaUrl(
                 inst.url, (data['bannerUrl'] as String?) ?? '');
             final subs = data['subscriberCount'] as int?;
+            final subLabel = subs != null
+                ? '${_formatViews(subs).replaceAll(' views', '')} subscribers'
+                : null;
 
             final tracks = _parseStreamIndexItems(
               inst.url,
@@ -1482,15 +1507,18 @@ class StreamResolver {
               badge: '128k Stream',
             );
 
-            return ChannelDetails(
+            final profile = ChannelDetails(
               channelId: cleanId,
               channelName: authorName,
               avatarUrl: avatarUrl,
               bannerUrl: bannerUrl,
-              subscriberCountLabel:
-                  subs != null ? '${_formatViews(subs)} subscribers' : null,
+              subscriberCountLabel: subLabel,
               tracks: tracks,
             );
+            if (tracks.isNotEmpty) {
+              return profile;
+            }
+            bestProfile ??= profile;
           }
         } catch (_) {}
       }
@@ -1593,19 +1621,25 @@ class StreamResolver {
             final firstThumb = filteredTracks.first.thumbnailUrl;
             return ChannelDetails(
               channelId: cleanId.isNotEmpty ? cleanId : query,
-              channelName: nameFallback, // NEVER overwrite with another uploader!
-              avatarUrl: firstThumb,
+              channelName: bestProfile?.channelName ?? nameFallback, // NEVER overwrite with another uploader!
+              avatarUrl: (bestProfile?.avatarUrl ?? '').isNotEmpty
+                  ? bestProfile!.avatarUrl
+                  : firstThumb,
+              bannerUrl: bestProfile?.bannerUrl ?? '',
+              subscriberCountLabel: bestProfile?.subscriberCountLabel,
               tracks: filteredTracks,
+              playlists: bestProfile?.playlists ?? const [],
             );
           }
         }
       } catch (_) {}
     }
 
-    return ChannelDetails(
-      channelId: cleanId,
-      channelName: nameFallback,
-    );
+    return bestProfile ??
+        ChannelDetails(
+          channelId: cleanId,
+          channelName: nameFallback,
+        );
   }
 
   String _pickThumbnailUrl(String baseUrl, dynamic thumbsRaw) {
