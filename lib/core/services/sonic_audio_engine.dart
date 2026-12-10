@@ -1023,9 +1023,7 @@ class SonicAudioEngine {
   }
 
   Future<void> pause() async {
-    if (_isOnlineMobileVideo) {
-      WebVideoBridge.onPause?.call();
-    }
+    WebVideoBridge.onPause?.call();
     await _player?.pause();
     _emit(_snapshot.copyWith(isPlaying: false));
     if (_snapshot.currentTrack != null) {

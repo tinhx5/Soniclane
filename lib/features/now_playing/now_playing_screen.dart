@@ -1534,11 +1534,11 @@ class WebVideoManager {
   WebVideoManager._() {
     WebVideoBridge.onPlay = () {
       _controller?.runJavaScript(
-          "try { window._slShouldPlay = true; if (window._slSafeResume) window._slSafeResume(); else { var v = document.querySelector('video.html5-main-video') || document.querySelector('#player video') || document.querySelector('video'); if (v && v.paused) v.play(); } } catch(e){}");
+          "try { window._slShouldPlay = true; var all = document.querySelectorAll('video, audio'); for (var i = 0; i < all.length; i++) { all[i].muted = false; all[i].volume = 1.0; } if (window._slSafeResume) window._slSafeResume(); else { var v = document.querySelector('video.html5-main-video') || document.querySelector('#player video') || document.querySelector('video'); if (v && v.paused) v.play(); } } catch(e){}");
     };
     WebVideoBridge.onPause = () {
       _controller?.runJavaScript(
-          "try { if (window._slForcePause) window._slForcePause(); else { window._slShouldPlay = false; var v = document.querySelector('video.html5-main-video') || document.querySelector('#player video') || document.querySelector('video'); if (v) v.pause(); } } catch(e){}");
+          "try { window._slShouldPlay = false; if (window._slForcePause) window._slForcePause(); else { var all = document.querySelectorAll('video, audio'); for (var i = 0; i < all.length; i++) { all[i].muted = true; all[i].pause(); } } } catch(e){}");
     };
     WebVideoBridge.onSeek = (pos) {
       final sec = pos.inMilliseconds / 1000.0;
@@ -1797,9 +1797,10 @@ class WebVideoManager {
         // Force pause API for when the user explicitly pauses in Flutter
         window._slForcePause = function() {
           window._slShouldPlay = false;
-          var all = document.querySelectorAll('video');
+          var all = document.querySelectorAll('video, audio');
           for (var i = 0; i < all.length; i++) {
             try {
+              all[i].muted = true;
               if (window._slRealPause) {
                 window._slRealPause.call(all[i]);
               } else {
@@ -2056,10 +2057,12 @@ class WebVideoManager {
               var video = getPrimaryVideo();
               if (video) {
                 hookVideo(video);
-                if (video.muted) {
-                  video.muted = false;
+                if (window._slShouldPlay) {
+                  if (video.muted) {
+                    video.muted = false;
+                  }
+                  video.volume = 1.0;
                 }
-                video.volume = 1.0;
 
                 if (window._slShouldPlay && !video.ended) {
                   if (video.paused) {
