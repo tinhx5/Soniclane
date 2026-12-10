@@ -1715,6 +1715,9 @@ class WebVideoManager {
             _injectCleanerScript(ctrl);
             _isReady = true;
             _onReadyCallback?.call();
+            if (SonicAudioEngine.instance.snapshot.isPlaying) {
+              WebVideoBridge.onPlay?.call();
+            }
           },
           onWebResourceError: (err) {
             debugPrint('[WebVideo] resource error: ${err.description}');
@@ -1868,7 +1871,16 @@ class WebVideoManager {
           if (!v.paused) return;
           if (window._slResuming) return;
           window._slResuming = true;
-          v.play().catch(function(){}).finally(function() {
+          v.play().catch(function() {
+            try {
+              v.muted = true;
+              v.play().then(function() {
+                setTimeout(function() {
+                  try { v.muted = false; v.volume = 1.0; } catch(e) {}
+                }, 150);
+              }).catch(function(){});
+            } catch(e) {}
+          }).finally(function() {
             setTimeout(function() { window._slResuming = false; }, 350);
           });
         }
@@ -1888,12 +1900,24 @@ class WebVideoManager {
               if (window.SoniclaneBridge) {
                 window.SoniclaneBridge.postMessage(JSON.stringify({ type: 'video_ready' }));
               }
+              if (window._slShouldPlay && v.paused) {
+                safeResume();
+              }
             } catch(e) {}
           }
+          function tryAutoPlay() {
+            if (window._slShouldPlay && v.paused) {
+              safeResume();
+            }
+          }
+          v.addEventListener('loadedmetadata', tryAutoPlay);
+          v.addEventListener('canplay', tryAutoPlay);
           v.addEventListener('loadeddata', notifyVideoReady);
           v.addEventListener('playing', notifyVideoReady);
           if (v.readyState >= 2) {
             notifyVideoReady();
+          } else if (window._slShouldPlay && v.paused) {
+            safeResume();
           }
           var lastReport = 0;
           v.addEventListener('timeupdate', function() {
@@ -2129,6 +2153,13 @@ class _EmbeddedWebVideoStageState extends State<_EmbeddedWebVideoStage> {
       },
     );
     _isReady = isAlreadyLoaded || WebVideoManager.instance.isReady;
+    if (widget.isPlaying) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.isPlaying) {
+          WebVideoBridge.onPlay?.call();
+        }
+      });
+    }
     if (!_isReady) {
       Future.delayed(const Duration(milliseconds: 3500), () {
         if (mounted && !_isReady) {
